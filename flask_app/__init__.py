@@ -241,11 +241,11 @@ def start_scheduler() -> None:
 
     def run() -> None:
         while True:
-            time.sleep(minutes * 60)
             try:
                 _dispatch_scheduled_workflow(workflow, inputs)
             except (GithubException, requests.RequestException):
                 logger.exception("Scheduled workflow check failed for %s", workflow)
+            time.sleep(minutes * 60)
 
     threading.Thread(target=run, name='autobuild-scheduler', daemon=True).start()
     logger.info("Started scheduler for %s every %d minutes", workflow, minutes)
