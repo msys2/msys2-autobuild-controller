@@ -56,7 +56,7 @@ _autobuild_client: Github | None = None
 _autobuild_client_lock = threading.RLock()
 
 logging.basicConfig(
-    level=logging.DEBUG,
+    level=logging.DEBUG if app.debug else logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[logging.StreamHandler(sys.stderr)]
 )
