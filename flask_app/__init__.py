@@ -8,6 +8,7 @@ import logging
 import secrets
 import sys
 import threading
+import time
 import urllib.parse
 from typing import TypedDict
 
@@ -16,7 +17,7 @@ import requests
 from cryptography.fernet import Fernet
 from flask import Flask, request, abort, session, g, url_for, redirect, flash, render_template
 from github.Repository import Repository
-from github import Github, GithubIntegration
+from github import Github, GithubException, GithubIntegration
 from github.Auth import AppAuth, AppInstallationAuth
 from github.Workflow import Workflow
 
@@ -205,6 +206,49 @@ def _workflow_dispatch(workflow_yml: str, inputs) -> bool:
     repo = _get_autobuild_repo()
     workflow = get_lazy_repo_workflow(repo, workflow_yml)
     return workflow.create_dispatch(repo.default_branch, inputs=inputs)
+
+
+def _dispatch_scheduled_workflow(workflow_yml: str, inputs: dict) -> None:
+    repo = _get_autobuild_repo()
+    workflow = get_lazy_repo_workflow(repo, workflow_yml)
+    for status in ('queued', 'in_progress', 'requested', 'waiting', 'pending'):
+        if workflow.get_runs(status=status).get_page(0):
+            logger.info("Skipping scheduled dispatch of %s: %s run exists", workflow_yml, status)
+            return
+
+    workflow.create_dispatch(repo.default_branch, inputs=inputs, throw=True)
+    logger.info("Dispatched scheduled workflow %s", workflow_yml)
+
+
+def start_scheduler() -> None:
+    """Start the scheduler in the Gunicorn worker if a schedule is configured."""
+    config = app.config.get('AUTOBUILD_SCHEDULE', {})
+    if not isinstance(config, dict):
+        raise ValueError('AUTOBUILD_SCHEDULE must be a dictionary')
+    if not config:
+        logger.info("No autobuild schedule configured; skipping scheduler startup")
+        return
+
+    workflow = config.get('workflow')
+    minutes = config.get('interval_minutes')
+    inputs = config.get('inputs', {})
+    if not isinstance(workflow, str) or not workflow.strip():
+        raise ValueError('Scheduled workflow must be a nonempty filename')
+    if type(minutes) is not int or minutes <= 0:
+        raise ValueError('Scheduled interval_minutes must be a positive integer')
+    if not isinstance(inputs, dict):
+        raise ValueError('Scheduled workflow inputs must be a dictionary')
+
+    def run() -> None:
+        while True:
+            time.sleep(minutes * 60)
+            try:
+                _dispatch_scheduled_workflow(workflow, inputs)
+            except (GithubException, requests.RequestException):
+                logger.exception("Scheduled workflow check failed for %s", workflow)
+
+    threading.Thread(target=run, name='autobuild-scheduler', daemon=True).start()
+    logger.info("Started scheduler for %s every %d minutes", workflow, minutes)
 
 
 @app.route("/workflow_dispatch", methods=['POST'])

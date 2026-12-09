@@ -519,7 +519,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=3.4.7" },
     { name = "flask", specifier = ">=3.0.2,<4" },
     { name = "gunicorn", specifier = ">=27.0.0,<28" },
-    { name = "pygithub", specifier = ">=2.2.0,<3" },
+    { name = "pygithub", specifier = ">=2.9.0,<3" },
     { name = "requests", specifier = ">=2.25.1,<3" },
 ]
 

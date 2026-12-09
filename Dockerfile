@@ -7,6 +7,6 @@ WORKDIR /app
 
 RUN uv sync --locked --no-dev --compile-bytecode
 
-ENTRYPOINT ["uv", "run", "--no-sync", "gunicorn", "--threads", "4", "-w", "1", "--access-logfile", "-", "--bind", "0.0.0.0:80", "flask_app:app"]
+ENTRYPOINT ["uv", "run", "--no-sync", "gunicorn", "--config", "gunicorn.conf.py", "--threads", "4", "-w", "1", "--access-logfile", "-", "--bind", "0.0.0.0:80", "flask_app:app"]
 
 EXPOSE 80

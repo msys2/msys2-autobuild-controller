@@ -22,3 +22,10 @@ ACL = AccessControlList({
     Principal('User', 'lurker'): AccessRights.NO_ACCESS,
     Principal('User', 'collaborator'): AccessRights.TRIGGER_RUN|AccessRights.BREAK_CYCLES
 })
+
+# Optional: check whether the workflow is idle at this interval, then dispatch it.
+AUTOBUILD_SCHEDULE = {
+    # 'workflow': 'build.yml',
+    # 'interval_minutes': 120,
+    # 'inputs': {'force_create_jobs': False},
+}

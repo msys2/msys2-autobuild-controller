@@ -6,7 +6,7 @@ Get it running:
 * fill out `instance/application.cfg`
 
 ```console
-uv run flask --app flask_app run
+uv run gunicorn --config gunicorn.conf.py --workers 1 --threads 4 flask_app:app
 ```
 
 ## GitHub App Registration
