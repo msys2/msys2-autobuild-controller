@@ -24,14 +24,6 @@
     {% if ACL.is_granted(g.principal, AccessRights.CLEAR_FAILURES) %}
     <h3 style="flex-direction: column"><a class="action" href="{{ url_for('maint') }}">Maintenance</a></h3>
     {% endif %}
-    <form method="POST">
-        For autobuild fork
-        <select name="fork" id="fork" onchange="this.form.submit()">
-            {% for fork in config['AUTOBUILD_FORKS']|sort %}
-            <option value="{{ fork }}"{{ " selected" if fork == session['fork'] else "" }}>{{ fork }}</option>
-            {% endfor %}
-        </select>
-    </form>
 </div>
 {% endif %}
 <section class="content">

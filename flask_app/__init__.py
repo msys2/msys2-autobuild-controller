@@ -45,10 +45,14 @@ GH_DEFAULTS: GithubClientDefaults = {
 }
 
 ACL: AccessControlList = app.config['ACL']
+AUTOBUILD_OWNER = 'msys2'
+AUTOBUILD_REPO = 'msys2-autobuild'
 
 appauth = AppAuth(app.config['GITHUB_APP_ID'], app.config['GITHUB_APP_KEY'])
 githubintegration = GithubIntegration(auth=appauth, **GH_DEFAULTS)
 oauthapp = Github(**GH_DEFAULTS).get_oauth_application(app.config["GITHUB_CLIENT_ID"], app.config["GITHUB_CLIENT_SECRET"])
+_autobuild_client: Github | None = None
+_autobuild_client_lock = threading.RLock()
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -59,8 +63,8 @@ logging.basicConfig(
 logger = logging.getLogger(app.name)
 
 
-def audit_log(principal: Principal, fork: str, action: str, params: dict[str, str]):
-    logger.info(f"AUDIT LOG: {principal} {fork} {action} {params!r}")
+def audit_log(principal: Principal, action: str, params: dict[str, str]):
+    logger.info(f"AUDIT LOG: {principal} {AUTOBUILD_OWNER} {action} {params!r}")
 
 
 def encrypt_protected_var(cleartext: str) -> str:
@@ -77,15 +81,16 @@ def _current_url() -> str:
     return url_for(endpoint, **(request.view_args or {}))
 
 
-def _get_autobuild_repo(fork: str, *, _gh_cache: dict[str, Github] = {}, _cache_lock=threading.RLock()) -> Repository:
-    with _cache_lock:
-        if fork not in _gh_cache:
-            installation = githubintegration.get_repo_installation(fork, 'msys2-autobuild')
+def _get_autobuild_repo() -> Repository:
+    global _autobuild_client
+    with _autobuild_client_lock:
+        if _autobuild_client is None:
+            installation = githubintegration.get_repo_installation(AUTOBUILD_OWNER, AUTOBUILD_REPO)
             auth = AppInstallationAuth(
                 appauth, installation.id, {"actions": "write", "metadata": "read"})
-            _gh_cache[fork] = Github(auth=auth, **GH_DEFAULTS)
-        gh = _gh_cache[fork]
-    return gh.get_repo(fork + '/msys2-autobuild', lazy=True)
+            _autobuild_client = Github(auth=auth, **GH_DEFAULTS)
+        gh = _autobuild_client
+    return gh.get_repo(f'{AUTOBUILD_OWNER}/{AUTOBUILD_REPO}', lazy=True)
 
 
 def clear_login_session():
@@ -147,11 +152,9 @@ def load_principal():
         g.principal = None
 
 
-@app.route('/', methods=('GET', 'POST'))
+@app.route('/')
 def index():
     if not g.principal:
-        if request.method != 'GET':
-            return abort(405, 'Method not allowed')
         return render_template('index_anonymous.html', ACL=ACL, AccessRights=AccessRights)
     return authenticated_index()
 
@@ -164,48 +167,28 @@ def get_lazy_repo_workflow(repo: Repository, id_or_file_name: str | int) -> Work
         'url': f'{repo.url}/actions/workflows/{id_or_file_name}'}, completed=False)
 
 
-def _get_fork() -> str:
-    if 'fork' in request.values and request.values['fork'] in app.config['AUTOBUILD_FORKS']:
-        session['fork'] = request.values['fork']
-    elif 'fork' not in session or session['fork'] not in app.config['AUTOBUILD_FORKS']:
-        session['fork'] = sorted(app.config['AUTOBUILD_FORKS'])[0]
-    return session['fork']
-
-
 @verify_login_token
 def authenticated_index():
-    fork = _get_fork()
-    if request.method == 'POST':
-        return redirect(_current_url())
-
-    repo = _get_autobuild_repo(fork)
+    repo = _get_autobuild_repo()
     workflow = get_lazy_repo_workflow(repo, 'build.yml')
     runs = workflow.get_runs().get_page(0)
     return render_template('index.html', runs=runs, ACL=ACL, AccessRights=AccessRights)
 
 
-@app.route('/trigger', methods=('GET', 'POST'))
+@app.route('/trigger')
 def trigger():
     if not g.principal:
         return handle_login(_current_url())
-
-    _get_fork()
-    if request.method == 'POST':
-        return redirect(_current_url())
 
     if not ACL.is_granted(g.principal, AccessRights.TRIGGER_RUN):
         return abort(403, "Access denied")
     return render_template('trigger.html', ACL=ACL, AccessRights=AccessRights)
 
 
-@app.route('/maint', methods=('GET', 'POST'))
+@app.route('/maint')
 def maint():
     if not g.principal:
         return handle_login(_current_url())
-
-    _get_fork()
-    if request.method == 'POST':
-        return redirect(_current_url())
 
     if not ACL.is_granted(g.principal, AccessRights.CLEAR_FAILURES):
         return abort(403, "Access denied")
@@ -218,8 +201,8 @@ def github_webhook():
     return "Got it"
 
 
-def _workflow_dispatch(fork: str, workflow_yml: str, inputs) -> bool:
-    repo = _get_autobuild_repo(fork)
+def _workflow_dispatch(workflow_yml: str, inputs) -> bool:
+    repo = _get_autobuild_repo()
     workflow = get_lazy_repo_workflow(repo, workflow_yml)
     return workflow.create_dispatch(repo.default_branch, inputs=inputs)
 
@@ -239,9 +222,8 @@ def workflow_dispatch():
         except ValueError:
             return abort(400, "Bad request")
 
-    fork = _get_fork()
-    if _workflow_dispatch(fork, 'build.yml', inputs):
-        audit_log(g.principal, fork, 'workflow_dispatch', inputs)
+    if _workflow_dispatch('build.yml', inputs):
+        audit_log(g.principal, 'workflow_dispatch', inputs)
         flash("Workflow run was successfully requested")
     return redirect(url_for('trigger'))
 
@@ -262,9 +244,8 @@ def maint_dispatch():
     except ValueError:
         return abort(400, "Bad request")
 
-    fork = _get_fork()
-    if _workflow_dispatch(fork, 'maint.yml', inputs):
-        audit_log(g.principal, fork, 'maint_dispatch', inputs)
+    if _workflow_dispatch('maint.yml', inputs):
+        audit_log(g.principal, 'maint_dispatch', inputs)
         flash("Maintenance workflow run was successfully requested")
     return redirect(url_for('maint'))
 
@@ -275,10 +256,9 @@ def cancel():
     if not ACL.is_granted(g.principal, AccessRights.CANCEL_RUN):
         return abort(403, "Access denied")
 
-    fork = _get_fork()
-    repo = _get_autobuild_repo(fork)
+    repo = _get_autobuild_repo()
     if repo.get_workflow_run(int(request.form['id'])).cancel():
-        audit_log(g.principal, fork, 'cancel', {'id': request.form['id']})
+        audit_log(g.principal, 'cancel', {'id': request.form['id']})
         flash("Workflow run was successfully cancelled")
     return redirect(url_for('index'))
 

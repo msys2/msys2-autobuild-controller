@@ -107,7 +107,7 @@ nav ul li a, nav ul li span, header .action {
   margin-bottom: 0;
 }
 
-.content form, .subnav form {
+.content form {
   margin: 0.2em 0;
   display: flex;
   flex-direction: column;
