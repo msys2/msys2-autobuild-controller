@@ -57,6 +57,11 @@ nav ul li a, nav ul li span, header .action {
   padding: 0 1rem 1rem;
 }
 
+footer {
+  border-top: 1px solid lightgray;
+  padding: 0.5rem 1rem;
+}
+
 .subnav {
   border-bottom: 1px solid lightgray;
   display: flex;
