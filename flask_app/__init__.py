@@ -48,6 +48,9 @@ GH_DEFAULTS: GithubClientDefaults = {
 ACL: AccessControlList = app.config['ACL']
 AUTOBUILD_OWNER = 'msys2'
 AUTOBUILD_REPO = 'msys2-autobuild'
+SCHEDULE_BUILD_STATUS_URL = 'https://packages.msys2.org/api/buildstatus'
+SCHEDULE_SLEEP_SECONDS = 60
+SCHEDULE_DISPATCH_COOLDOWN_SECONDS = 10 * 60
 
 appauth = AppAuth(app.config['GITHUB_APP_ID'], app.config['GITHUB_APP_KEY'])
 githubintegration = GithubIntegration(auth=appauth, **GH_DEFAULTS)
@@ -208,16 +211,29 @@ def _workflow_dispatch(workflow_yml: str, inputs) -> bool:
     return workflow.create_dispatch(repo.default_branch, inputs=inputs)
 
 
-def _dispatch_scheduled_workflow(workflow_yml: str, inputs: dict) -> None:
+def _has_pending_builds() -> bool:
+    response = requests.get(SCHEDULE_BUILD_STATUS_URL, timeout=10)
+    response.raise_for_status()
+    data = response.json()
+    has_pending_builds = data.get('has_pending_builds') if isinstance(data, dict) else None
+    if not isinstance(has_pending_builds, bool):
+        logger.warning("Invalid build status response from %s", SCHEDULE_BUILD_STATUS_URL)
+        return False
+    return has_pending_builds
+
+
+def _dispatch_scheduled_workflow(workflow_yml: str, inputs: dict) -> bool:
     repo = _get_autobuild_repo()
     workflow = get_lazy_repo_workflow(repo, workflow_yml)
+
     for status in ('queued', 'in_progress', 'requested', 'waiting', 'pending'):
         if workflow.get_runs(status=status).get_page(0):
             logger.info("Skipping scheduled dispatch of %s: %s run exists", workflow_yml, status)
-            return
+            return False
 
     workflow.create_dispatch(repo.default_branch, inputs=inputs, throw=True)
     logger.info("Dispatched scheduled workflow %s", workflow_yml)
+    return True
 
 
 def start_scheduler() -> None:
@@ -230,25 +246,25 @@ def start_scheduler() -> None:
         return
 
     workflow = config.get('workflow')
-    minutes = config.get('interval_minutes')
     inputs = config.get('inputs', {})
     if not isinstance(workflow, str) or not workflow.strip():
         raise ValueError('Scheduled workflow must be a nonempty filename')
-    if type(minutes) is not int or minutes <= 0:
-        raise ValueError('Scheduled interval_minutes must be a positive integer')
     if not isinstance(inputs, dict):
         raise ValueError('Scheduled workflow inputs must be a dictionary')
 
     def run() -> None:
+        next_dispatch_at = time.monotonic()
         while True:
             try:
-                _dispatch_scheduled_workflow(workflow, inputs)
+                if _has_pending_builds() and time.monotonic() >= next_dispatch_at:
+                    if _dispatch_scheduled_workflow(workflow, inputs):
+                        next_dispatch_at = time.monotonic() + SCHEDULE_DISPATCH_COOLDOWN_SECONDS
             except (GithubException, requests.RequestException):
                 logger.exception("Scheduled workflow check failed for %s", workflow)
-            time.sleep(minutes * 60)
+            time.sleep(SCHEDULE_SLEEP_SECONDS)
 
     threading.Thread(target=run, name='autobuild-scheduler', daemon=True).start()
-    logger.info("Started scheduler for %s every %d minutes", workflow, minutes)
+    logger.info("Started scheduler for %s; polling every %d seconds", workflow, SCHEDULE_SLEEP_SECONDS)
 
 
 @app.route("/workflow_dispatch", methods=['POST'])
